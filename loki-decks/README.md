@@ -66,7 +66,11 @@ Not done (the work that is left, in the playbook's order):
   not engine commands, so they are not on the command bar.
 - **Dialogs**: the translated dialogs have the desktop's layout but guessed parameter names (see
   `REPORT.md`); the kit's generated form (`CommandFormDialog`) is right by construction and is
-  what the command bar opens.
+  what the command bar opens. The forms for the text's font, size and line spacing, the selected
+  object's name, alt text and size, and the slide's name start with what the presentation has now
+  (`FORM_DEFAULTS`, read through `loki.formValues`); Font, Paragraph, Columns, Tabs and Size and
+  Position already did, from the engine's own request. Rotation doesn't yet: its form sends the
+  angle as text.
 - **Android**: one APK for arm64-v8a (phones, tablets, ARM Chromebooks) and x86_64 (Intel
   Chromebooks). The release build is signed with the debug key so it installs on one's own devices;
   distribution needs a real key, and R8 is off until JNA has keep rules. Open, Save As and the
