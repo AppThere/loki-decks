@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -90,12 +91,28 @@ const val APP_NAME = "Loki Decks"
 /** How much room the window gives: a phone, a tablet, a desktop. From the window's width, not the device. */
 enum class SizeClass { Compact, Medium, Expanded }
 
-/** `{"disabled": {id: reason}, "on": [id…]}` from `loki.commandState`; anything else is "nothing disabled, nothing on". */
-private fun parseState(e: JsonElement?): Pair<Map<String, String>, Set<String>> {
-    val o = e as? JsonObject ?: return emptyMap<String, String>() to emptySet()
+/**
+ * The engine's dialogs that have a dialog translated from the desktop front end, by the name the engine asks for.
+ * Any other dialog opens the form of the command that asked for it, starting with the values the engine sent.
+ */
+private val REQUEST_DIALOGS = mapOf(
+    "font" to "Font font dialog",
+    "paragraph" to "Paragraph paragraph dialog",
+    "tabs" to "Tabs tabs dialog",
+    "themeColors" to "Theme colors theme colors dialog",
+    "themeFonts" to "Theme fonts theme fonts dialog",
+    "dateTime" to "Date time date time dialog",
+)
+
+/**
+ * `{"disabled": {id: reason}, "on": [id…], "toggles": [id…]}` from `loki.commandState`; anything else is "nothing
+ * disabled, nothing on, no toggles".
+ */
+private fun parseState(e: JsonElement?): Triple<Map<String, String>, Set<String>, Set<String>> {
+    val o = e as? JsonObject ?: return Triple(emptyMap(), emptySet(), emptySet())
     val disabled = (o["disabled"] as? JsonObject).orEmpty().mapNotNull { (id, why) -> (why as? JsonPrimitive)?.contentOrNull?.let { id to it } }.toMap()
-    val on = (o["on"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
-    return disabled to on
+    fun ids(k: String) = (o[k] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+    return Triple(disabled, ids("on"), ids("toggles"))
 }
 
 /**
@@ -120,8 +137,13 @@ fun App(
     var ribbon by remember { mutableStateOf<List<RibbonTab>>(emptyList()) }
     var disabled by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var on by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var toggles by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCommands by remember { mutableStateOf(false) }
     var form by remember { mutableStateOf<CommandInfo?>(null) }
+    // What the form starts with when a command's own request opened it (the engine's values for its fields).
+    var formInitial by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // Something the engine said, or something it asked for that Loki Decks can't do yet, shown until dismissed.
+    var notice by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<Pair<CommandInfo, JsonElement?>?>(null) }
     var dialog by remember { mutableStateOf<TranslatedDialog?>(null) }
     var openPanel by remember { mutableStateOf<Panel?>(null) }
@@ -131,14 +153,48 @@ fun App(
     suspend fun <T> onEngine(block: EngineClient.() -> T): Result<T> =
         runCatching { lock.withLock { withContext(Dispatchers.Default) { engine.block() } } }
 
-    // Runs a command and returns why it failed, or null. A request it makes of the window is listed
-    // in the status line until the app answers each kind (see the playbook, "Requests from the engine").
+    // Runs a command and returns why it failed, or null. What the command asks of the window is answered here, in
+    // order: a picker whose file goes back to the command, a dialog, a message (the playbook, "Requests from the
+    // engine"). What Loki Decks can't do yet (a pane, the slide show, media) is said, not skipped.
     suspend fun execute(c: CommandInfo, params: JsonObject, show: Boolean): String? {
         val r = onEngine { execute(c.id, params) to runCatching { uiRequests() }.getOrDefault(emptyList()) }
         val (answer, requests) = r.getOrElse { return (it as? EngineException)?.message ?: it.message ?: "error" }
         revision++
-        status = requests.joinToString("; ") { "the engine asks: $it" }
+        status = ""
         if (show && PROFILE.showsResult(c, answer)) result = c to answer
+        for (q in requests) {
+            fun text(k: String) = (q[k] as? JsonPrimitive)?.contentOrNull
+            val asks = text("dialog")
+            when {
+                // The engine wants a file: a presentation never saved goes to Save As with the place picked; any other
+                // file goes back to the command that asked.
+                text("pickFile") != null -> {
+                    val saving = text("pickFile") == "saveAs"
+                    val path = withContext(Dispatchers.Default) { pickFile(saving) } ?: continue
+                    val target = if (saving) byId["file.saveAs"] else c
+                    val withPath = if (saving) JsonObject(mapOf("path" to JsonPrimitive(path))) else JsonObject(params + ("path" to JsonPrimitive(path)))
+                    if (target == null) status = "Save As is not available" else execute(target, withPath, show = false)?.let { status = it }
+                }
+                asks != null -> {
+                    val asked = (q["params"] as? JsonObject) ?: JsonObject(emptyMap())
+                    val translated = REQUEST_DIALOGS[asks]?.let { title -> TRANSLATED_DIALOGS.firstOrNull { it.title == title } }
+                    val viaForm = translated?.command?.let { byId[it] }
+                    when {
+                        viaForm != null -> form = viaForm
+                        translated != null -> dialog = translated
+                        c.hasParams -> {
+                            formInitial = asked.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+                            form = c
+                        }
+                        else -> notice = "Loki Decks has no $asks dialog yet."
+                    }
+                }
+                text("message") != null -> notice = text("message")
+                text("pane") != null -> notice = "Loki Decks has no ${text("pane")} pane yet."
+                q.containsKey("startShow") -> notice = "Loki Decks can't play a slide show yet."
+                q.containsKey("media") -> notice = "Loki Decks can't play audio or video yet."
+            }
+        }
         return null
     }
 
@@ -159,16 +215,23 @@ fun App(
         ribbon = parseRibbon(commands, PROFILE)
     }
     LaunchedEffect(revision) {
-        val (d, o) = parseState(onEngine { commandState() }.getOrNull())
+        val (d, o, t) = parseState(onEngine { commandState() }.getOrNull())
         disabled = d
         on = o
+        toggles = t
     }
 
     if (showCommands) {
         AllCommandsDialog(catalog, PROFILE, null, disabled, on, icon = { CommandIcon(it) }, onRun = ::run, onOptions = { id -> form = byId[id] }, onDismiss = { showCommands = false })
     }
     form?.let { c ->
-        CommandFormDialog(c, pickFile = pickFile, writesFile = { id -> "export" in id.lowercase() || "save" in id.lowercase() }, run = { p -> execute(c, p, show = true) }, onDismiss = { form = null })
+        CommandFormDialog(
+            c, pickFile = pickFile, writesFile = { id -> "export" in id.lowercase() || "save" in id.lowercase() }, run = { p -> execute(c, p, show = true) },
+            onDismiss = { form = null; formInitial = emptyMap() }, initial = formInitial,
+        )
+    }
+    notice?.let { text ->
+        AlertDialog(onDismissRequest = { notice = null }, confirmButton = { TextButton(onClick = { notice = null }) { Text("OK") } }, text = { Text(text) })
     }
     result?.let { (c, answer) -> ResultDialog(c, answer, onChange = if (c.hasParams) ({ result = null; form = c }) else null, onDismiss = { result = null }) }
     dialog?.let { d ->
@@ -179,7 +242,7 @@ fun App(
         val sizeClass = if (maxWidth < 600.dp) SizeClass.Compact else if (maxWidth < 900.dp) SizeClass.Medium else SizeClass.Expanded
         Column(Modifier.fillMaxSize()) {
             CommandBar(
-                ribbon, disabled, on,
+                ribbon, disabled, on, toggles,
                 hasIcon = { commandIcon(it) != null },
                 icon = { CommandIcon(it) },
                 leading = {

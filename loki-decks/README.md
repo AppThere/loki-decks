@@ -58,9 +58,12 @@ Not done (the work that is left, in the playbook's order):
 
 - **Pointer input on the surface** (phase 5). Every pointer command is in `POINTER_GAPS`
   (`Profile.kt`); the canvas is view-only, and the tool strip selects tools that nothing uses yet.
-- **Command state and requests** (phase 6). `loki.commandState` reports disabled commands from
-  the engine's own checks; `on` (toggles) is empty, and `loki.uiRequests` is always empty because
-  the headless backend handles or drops requests itself.
+- **Requests Loki Decks can't answer yet** (phase 6). `loki.commandState` names the toggles that are
+  on (the selection's bold, italic, alignment, bullets and the rest, the master view, the format
+  painter), and `loki.uiRequests` passes on what a command asks: a file to save to, a dialog, a
+  message. A pane, the slide show and media playback have nothing to open here yet, so the app
+  says so. The desktop's View options (ruler, gridlines, guides, notes, zoom) are desktop commands,
+  not engine commands, so they are not on the command bar.
 - **Dialogs**: the translated dialogs have the desktop's layout but guessed parameter names (see
   `REPORT.md`); the kit's generated form (`CommandFormDialog`) is right by construction and is
   what the command bar opens.
