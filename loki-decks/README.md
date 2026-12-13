@@ -73,6 +73,10 @@ Not done (the work that is left, in the playbook's order):
   exports use the system picker; the engine works on a copy in app storage, and a save counts as
   done only once that copy has reached the picked file (the kit's `Staging` and `saveToUsersFile`).
   Not yet: asking about unsaved work on Back or a swipe-away, and a recovery copy on leaving.
+- **App shell**: the app opens to the kit's start screen (New presentation, Open, the engine's
+  starter templates, the recent presentations); the theme and the recent list are kept in
+  `settings.json` (the desktop's config folder for `loki-decks`, or the app's files on Android).
+  Not yet: an app icon and splash screen, About, and Check for Updates.
 - **iOS** (phase 9): not started.
 
 ## Rules

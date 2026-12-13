@@ -3,6 +3,7 @@ package com.appthere.loki.decks
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import com.appthere.loki.kit.LocalWindowFrame
+import com.appthere.loki.kit.RecentDocument
 import com.appthere.loki.kit.OwnFrame
 import com.appthere.loki.kit.useOwnFrame
 import androidx.compose.runtime.getValue
@@ -26,6 +27,10 @@ object DesktopFiles : UsersFiles {
         dialog.isVisible = true
         return dialog.file?.let { File(dialog.directory, it).path }
     }
+
+    override fun available(r: RecentDocument): Boolean = File(r.path).isFile
+
+    override fun reopen(r: RecentDocument): String? = r.path.takeIf { File(it).isFile }
 }
 
 // The engine through the FFI crate (ffi/, built by scripts/build-desktop.sh). Without the native
