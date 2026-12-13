@@ -77,3 +77,55 @@ fn a_command_that_wants_a_file_asks_the_front_end_once() {
     assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("UI command"), "{r}");
     unsafe { loki_session_free(s) };
 }
+
+/// A fresh path for a presentation in the system's temporary folder.
+fn temp_pptx(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("loki-decks-ffi-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("deck.pptx").to_string_lossy().into_owned()
+}
+
+fn dirty(s: *mut LokiSession) -> bool {
+    exec(s, "file.info", json!({}))["dirty"].as_bool().unwrap()
+}
+
+#[test]
+fn a_held_save_counts_as_saved_only_once_confirmed() {
+    let s = loki_session_new();
+    exec(s, "slide.new", json!({}));
+    let path = temp_pptx("held");
+    exec(s, "file.saveAs", json!({"path": path}));
+    assert_eq!(exec(s, "file.info", json!({}))["path"], json!(path));
+    assert!(!dirty(s), "the engine has it saved");
+    let held = call(s, "loki.holdUnsaved", None)["result"].clone();
+    assert_eq!(held["keepsAll"], true, "{held}");
+    assert!(dirty(s), "unsaved while the copy is on its way");
+    let r = call(s, "loki.confirmSaved", Some(&held.to_string()));
+    assert_eq!(r["result"]["saved"], true, "{r}");
+    assert!(!dirty(s));
+    // The token is used up.
+    assert_eq!(call(s, "loki.confirmSaved", Some(&held.to_string()))["result"]["saved"], false);
+    unsafe { loki_session_free(s) };
+}
+
+#[test]
+fn a_change_made_while_a_save_was_copied_leaves_it_unsaved() {
+    let s = loki_session_new();
+    exec(s, "file.saveAs", json!({"path": temp_pptx("changed")}));
+    let held = call(s, "loki.holdUnsaved", None)["result"].clone();
+    exec(s, "slide.new", json!({}));
+    assert_eq!(call(s, "loki.confirmSaved", Some(&held.to_string()))["result"]["saved"], false);
+    assert!(dirty(s));
+    unsafe { loki_session_free(s) };
+}
+
+#[test]
+fn an_unsaved_presentation_is_held_as_not_keeping_all() {
+    let s = loki_session_new();
+    exec(s, "slide.new", json!({}));
+    let held = call(s, "loki.holdUnsaved", None)["result"].clone();
+    assert_eq!(held["keepsAll"], false, "{held}");
+    assert_eq!(call(s, "loki.confirmSaved", Some(&held.to_string()))["result"]["saved"], false);
+    assert!(dirty(s));
+    unsafe { loki_session_free(s) };
+}

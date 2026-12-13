@@ -6,20 +6,24 @@ use deckcraft_mcp::{Backend, Headless};
 use serde_json::{Value, json};
 
 use crate::Rendered;
+use crate::publish::{self, Held};
 
 pub(crate) struct Inner {
     h: Headless,
     /// What commands asked of the front end since it last read them, each with the command that asked.
     requests: Vec<Value>,
+    /// A save on its way to the user's file (`loki.holdUnsaved`).
+    held: Held,
 }
 
 /// A session holding a new presentation.
 pub(crate) fn new() -> Inner {
-    Inner { h: Headless::with_document(), requests: Vec::new() }
+    Inner { h: Headless::with_document(), requests: Vec::new(), held: Held::default() }
 }
 
 /// Every control-protocol method the headless backend answers (`engine.execute`, `engine.commands`,
-/// `document.inspect`, `ui.pointer`, `ui.key`, `ui.text`, `ui.tool.select`, …).
+/// `document.inspect`, `ui.pointer`, `ui.key`, `ui.text`, `ui.tool.select`, …), and what the kit's saving asks:
+/// `loki.holdUnsaved` and `loki.confirmSaved` (see [`publish`]).
 ///
 /// `engine.execute` of an engine command runs it as the desktop front end does, so what it asks of the window (a
 /// file picker, a dialog, a pane, a message) is kept for [`ui_requests`] instead of being dropped, as the headless
@@ -38,6 +42,8 @@ pub(crate) fn call(inner: &mut Inner, method: &str, params: Value) -> Result<Val
             inner.requests.extend(asked.into_iter().map(|q| request_json(&id, q)));
             result
         }
+        ("loki.holdUnsaved", _) => Ok(publish::hold(&mut inner.held, &mut inner.h.session)),
+        ("loki.confirmSaved", _) => Ok(publish::confirm(&mut inner.held, &mut inner.h.session, &params)),
         _ => inner.h.call(method, params),
     }
 }

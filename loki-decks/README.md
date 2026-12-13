@@ -69,8 +69,10 @@ Not done (the work that is left, in the playbook's order):
   what the command bar opens.
 - **Android**: one APK for arm64-v8a (phones, tablets, ARM Chromebooks) and x86_64 (Intel
   Chromebooks). The release build is signed with the debug key so it installs on one's own devices;
-  distribution needs a real key, and R8 is off until JNA has keep rules. Open copies the chosen file
-  into app storage; saving writes to the app's own Documents folder (no Save As picker yet).
+  distribution needs a real key, and R8 is off until JNA has keep rules. Open, Save As and the
+  exports use the system picker; the engine works on a copy in app storage, and a save counts as
+  done only once that copy has reached the picked file (the kit's `Staging` and `saveToUsersFile`).
+  Not yet: asking about unsaved work on Back or a swipe-away, and a recovery copy on leaving.
 - **iOS** (phase 9): not started.
 
 ## Rules
