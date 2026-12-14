@@ -12,6 +12,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'step-security/harden-runner@v2.22.4'
     '.github/workflows/loki-decks.yml': []
+    '.github/workflows/nightly-dispatch.yml': []
     '.github/workflows/nightly-macos.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/harden-runner@v2.22.4'
