@@ -49,9 +49,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.dp
-import app.loki.kit.EngineClient
-import app.loki.kit.TouchModifiers
-import app.loki.kit.isTouchPlatform
+import com.appthere.loki.kit.EngineClient
+import com.appthere.loki.kit.TouchModifiers
+import com.appthere.loki.kit.isTouchPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
