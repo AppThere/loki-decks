@@ -11,6 +11,7 @@ import com.appthere.loki.kit.MenuBridge
 import com.appthere.loki.kit.nameMacApplication
 import com.appthere.loki.kit.ribbonMenus
 import com.appthere.loki.kit.toggleMaximized
+import com.appthere.loki.kit.RecentDocument
 import com.appthere.loki.kit.OwnFrame
 import com.appthere.loki.kit.useOwnFrame
 import androidx.compose.runtime.getValue
@@ -26,11 +27,18 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 
-/** A native file dialog; the path, or null when cancelled. */
-fun pickFile(save: Boolean): String? {
-    val dialog = FileDialog(null as Frame?, if (save) "Save As" else "Open", if (save) FileDialog.SAVE else FileDialog.LOAD)
-    dialog.isVisible = true
-    return dialog.file?.let { File(dialog.directory, it).path }
+/** The desktop's files: a native file dialog gives a real path, so the engine writes the person's file itself. */
+object DesktopFiles : UsersFiles {
+    override fun pick(save: Boolean, suggestedName: String, failed: (String) -> Unit): String? {
+        val dialog = FileDialog(null as Frame?, if (save) "Save As" else "Open", if (save) FileDialog.SAVE else FileDialog.LOAD)
+        if (save) dialog.file = suggestedName
+        dialog.isVisible = true
+        return dialog.file?.let { File(dialog.directory, it).path }
+    }
+
+    override fun available(r: RecentDocument): Boolean = File(r.path).isFile
+
+    override fun reopen(r: RecentDocument): String? = r.path.takeIf { File(it).isFile }
 }
 
 // The engine through the FFI crate (ffi/, built by scripts/build-desktop.sh). Without the native
@@ -56,10 +64,10 @@ fun main() = application {
             if (native != null) {
                 // Edits the surface makes itself (typing into a cell) re-read it too.
                 var own by remember { mutableIntStateOf(0) }
-                App(native, pickFile = ::pickFile, surface = { revision, modifier -> EngineSurface(native, revision + own, modifier, scale = 1.5f, onChanged = { own++ }) }, menuBridge = if (IS_MAC) bridge else null)
+                App(native, files = DesktopFiles, surface = { revision, modifier -> EngineSurface(native, revision + own, modifier, scale = 1.5f, onChanged = { own++ }) }, menuBridge = if (IS_MAC) bridge else null)
             } else {
                 val commands = object {}.javaClass.getResource("/engine-commands.json")?.readText() ?: "[]"
-                App(FixtureTransport(commands), pickFile = ::pickFile, menuBridge = if (IS_MAC) bridge else null)
+                App(FixtureTransport(commands), files = DesktopFiles, menuBridge = if (IS_MAC) bridge else null)
             }
         }
     }
