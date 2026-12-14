@@ -129,3 +129,45 @@ fn an_unsaved_presentation_is_held_as_not_keeping_all() {
     assert!(dirty(s));
     unsafe { loki_session_free(s) };
 }
+
+/// Each setting reads back in `loki.formValues` as its command takes it, so a form started from them sets the same
+/// again.
+#[test]
+fn form_values_read_back_as_their_commands_take_them() {
+    let s = loki_session_new();
+    let shape = exec(s, "slide.inspect", json!({}))["shapes"][1]["id"].clone();
+    exec(s, "text.edit", json!({"id": shape}));
+    exec(s, "text.insert", json!({"text": "A year of small wins"}));
+    exec(s, "text.exit", json!({}));
+    exec(s, "selection.select", json!({"id": shape}));
+    let before = exec(s, "loki.formValues", json!({}));
+    let set = [
+        ("format.font", json!({"family": "Georgia"}), "font", json!("Georgia")),
+        ("format.size", json!({"size": 31}), "size", json!(31.0)),
+        ("format.lineSpacing", json!({"lines": 1.5}), "lineSpacing", json!({"lines": 1.5})),
+        ("shape.rename", json!({"name": "Strapline"}), "shapeName", json!("Strapline")),
+        ("shape.altText", json!({"text": "The year in one line", "decorative": false}), "altText", json!("The year in one line")),
+        ("shape.resize", json!({"w": 500, "h": 120}), "width", json!(500.0)),
+        ("shape.rotate", json!({"deg": 30}), "rotation", json!(30.0)),
+        ("slide.rename", json!({"name": "Opening"}), "slideName", json!("Opening")),
+    ];
+    for (command, params, _, _) in &set {
+        exec(s, command, params.clone());
+    }
+    let values = exec(s, "loki.formValues", json!({}));
+    for (command, _, field, expected) in &set {
+        assert_ne!(before[*field], *expected, "{command}: the new presentation already had it");
+        assert_eq!(values[*field], *expected, "{command} reads back as {field}: {values}");
+    }
+    unsafe { loki_session_free(s) };
+}
+
+/// With nothing selected there is no object or text to report, and reading changes nothing a save would keep.
+#[test]
+fn form_values_with_nothing_selected_name_only_the_slide() {
+    let s = loki_session_new();
+    let values = exec(s, "loki.formValues", json!({}));
+    assert_eq!(values.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()), Some(vec!["slideName".to_string()]), "{values}");
+    assert_eq!(exec(s, "file.info", json!({}))["dirty"], false);
+    unsafe { loki_session_free(s) };
+}

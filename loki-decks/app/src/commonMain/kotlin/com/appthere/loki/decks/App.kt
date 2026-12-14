@@ -27,6 +27,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.appthere.loki.kit.AllCommandsDialog
 import com.appthere.loki.kit.CommandBar
 import com.appthere.loki.kit.CommandFormDialog
+import com.appthere.loki.kit.formDefaults
 import com.appthere.loki.kit.CommandInfo
 import com.appthere.loki.kit.CraftTheme
 import com.appthere.loki.kit.craftTypography
@@ -62,6 +64,8 @@ import com.appthere.loki.kit.PaneContent
 import com.appthere.loki.kit.PaneList
 import com.appthere.loki.kit.PaneRow
 import com.appthere.loki.kit.ResultDialog
+import com.appthere.loki.kit.StartScreen
+import com.appthere.loki.kit.nowMillis
 import com.appthere.loki.kit.RibbonTab
 import com.appthere.loki.kit.describeResult
 import com.appthere.loki.kit.parseCommands
@@ -131,7 +135,9 @@ fun App(
     transport: EngineTransport,
     files: UsersFiles = NoFiles,
     surface: @Composable (revision: Int, modifier: Modifier) -> Unit = { _, modifier -> SurfacePlaceholder(modifier) },
-) = CraftTheme(LightColors, DarkColors, craftTypography()) { themeChoice, setTheme, _ ->
+) = CraftTheme(LightColors, DarkColors, craftTypography(), AppSettings.value.theme) { themeChoice, setChoice, _ ->
+    // The theme is kept between launches.
+    val setTheme: (String) -> Unit = { c -> setChoice(c); AppSettings.update { it.copy(theme = c) } }
     val engine = remember(transport) { EngineClient(transport) }
     DisposableEffect(engine) { onDispose { engine.close() } }
     val scope = rememberCoroutineScope()
@@ -147,9 +153,16 @@ fun App(
     var showCommands by remember { mutableStateOf(false) }
     var form by remember { mutableStateOf<CommandInfo?>(null) }
     // What the form starts with when a command's own request opened it (the engine's values for its fields).
-    var formInitial by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var formAsked by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // The form's starting values, by command: what the presentation has now (FORM_DEFAULTS), then what the request asked.
+    var formStart by remember { mutableStateOf<Pair<String, Map<String, String>>?>(null) }
     // Something the engine said, or something it asked for that Loki Decks can't do yet, shown until dismissed.
     var notice by remember { mutableStateOf<String?>(null) }
+    // What shows before a presentation is open: new, a starter template, open, or one of the recent presentations.
+    var start by remember { mutableStateOf(true) }
+    var recentsRevision by remember { mutableStateOf(0) }
+    // The engine's starter templates, by name, for the start screen.
+    var templates by remember { mutableStateOf<List<String>>(emptyList()) }
     // A save that didn't reach the person's file: a dialog, which can't be missed.
     var saveFailure by remember { mutableStateOf<String?>(null) }
     // The presentation's title, which a Save As picker offers as the file's name.
@@ -171,13 +184,18 @@ fun App(
         // A command that writes a file goes through to the person's own (the kit's saveToUsersFile): on Android the
         // engine writes the app's copy, which is then sent on, and the presentation counts as unsaved until it got there.
         var note = ""
+        var savedDocument = false
         val r = if (writesFile(c.id)) {
             runCatching { saveToUsersFile(engine, lock, c.id, params, files::prepare, files::destination, onHeld = { revision++ }, publish = files::publish) }.map { outcome ->
                 val saves = savesDocument(c.id, params)
                 when (outcome) {
                     is SaveOutcome.Refused -> return outcome.why
                     is SaveOutcome.CopyFailed -> saveFailure = if (saves) outcome.why + "\n\nYour presentation is still open, and not saved." else outcome.why
-                    is SaveOutcome.Saved -> if (saves && !(outcome.upToDate && outcome.keepsAll)) note = "Saved, but the presentation has changes that are not in the file yet."
+                    is SaveOutcome.Saved -> {
+                        // An export is a copy: the presentation keeps its own file, which is what the recent list names.
+                        savedDocument = saves
+                        if (saves && !(outcome.upToDate && outcome.keepsAll)) note = "Saved, but the presentation has changes that are not in the file yet."
+                    }
                     is SaveOutcome.NotSaved -> {}
                 }
                 val answer = (outcome as? SaveOutcome.Saved)?.result ?: (outcome as? SaveOutcome.NotSaved)?.result
@@ -193,6 +211,14 @@ fun App(
         if (c.id == "file.open") {
             val path = (params["path"] as? JsonPrimitive)?.contentOrNull
             if (path != null && files.isUnsent(path)) onEngine { call("loki.holdUnsaved") }
+        }
+        // The recent list: a presentation opened, or saved as its own file (not an export or a copy).
+        fun pathOf(e: JsonElement?) = ((e as? JsonObject)?.get("path") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        val opened = if (c.id == "file.open") pathOf(params) else if (savedDocument) pathOf(answer) ?: pathOf(params) else null
+        opened?.let { path ->
+            val uri = withContext(Dispatchers.Default) { files.source(path) }
+            AppSettings.update { it.withRecent(path, nowMillis(), uri) }
+            recentsRevision++
         }
         if (show && PROFILE.showsResult(c, answer)) result = c to answer
         for (q in requests) {
@@ -220,7 +246,7 @@ fun App(
                         viaForm != null -> form = viaForm
                         translated != null -> dialog = translated
                         c.hasParams -> {
-                            formInitial = asked.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+                            formAsked = asked.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
                             form = c
                         }
                         else -> notice = "Loki Decks has no $asks dialog yet."
@@ -242,7 +268,9 @@ fun App(
 
     fun run(id: String) {
         val c = byId[id] ?: return
-        if (c.asksFirst) { form = c; return }   // see CommandInfo.asksFirst: a required value, or a label ending in "…"
+        // A required value or a label ending in "…" (CommandInfo.asksFirst), or a setting whose form starts with the
+        // presentation's values, opens the form.
+        if (c.asksFirst || (FORM_DEFAULTS[id]?.opensForm == true && c.hasParams)) { form = c; return }
         scope.launch { execute(c, JsonObject(emptyMap()), show = true)?.let { status = it } }
     }
 
@@ -250,6 +278,9 @@ fun App(
         val commands = onEngine { commands() }.getOrElse { status = "engine.commands failed: ${it.message}"; null }
         catalog = parseCommands(commands, PROFILE)
         ribbon = parseRibbon(commands, PROFILE)
+        val starters = onEngine { execute("file.templates") }.getOrNull()
+        templates = ((starters as? JsonObject)?.get("templates") as? JsonArray).orEmpty()
+            .mapNotNull { (((it as? JsonObject)?.get("name")) as? JsonPrimitive)?.contentOrNull }
     }
     LaunchedEffect(revision) {
         onEngine { execute("file.info") }.getOrNull()?.let { info ->
@@ -261,13 +292,27 @@ fun App(
         toggles = t
     }
 
+    // The current values a form starts with: read from the engine (see FORM_DEFAULTS), never by running the command.
+    LaunchedEffect(form) {
+        val c = form
+        if (c == null) {
+            formStart = null
+            return@LaunchedEffect
+        }
+        val source = FORM_DEFAULTS[c.id]
+        val current = if (source == null) emptyMap() else onEngine { formDefaults(source, execute(source.reader)) }.getOrDefault(emptyMap())
+        formStart = c.id to current + formAsked
+    }
+
     if (showCommands) {
         AllCommandsDialog(catalog, PROFILE, null, disabled, on, icon = { CommandIcon(it) }, onRun = ::run, onOptions = { id -> form = byId[id] }, onDismiss = { showCommands = false })
     }
+    // The form opens once the values it starts with have been read (a moment, or none for most commands).
+    val started = formStart
     form?.let { c ->
-        CommandFormDialog(
+        if (started != null && started.first == c.id) CommandFormDialog(
             c, pickFile = pickFile, writesFile = ::writesFile, run = { p -> execute(c, p, show = true) },
-            onDismiss = { form = null; formInitial = emptyMap() }, initial = formInitial,
+            onDismiss = { form = null; formAsked = emptyMap() }, initial = started.second,
         )
     }
     saveFailure?.let { why -> SaveFailureDialog(why, onDismiss = { saveFailure = null }) }
@@ -279,7 +324,61 @@ fun App(
         d.show({ id, params -> byId[id]?.let { c -> scope.launch { execute(c, params, show = false)?.let { status = it } } } ?: run { status = "no such command: $id" } }, { dialog = null })
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    // Opens the presentation at [path] (execute holds a copy that never reached the person's file as unsaved).
+    suspend fun openPath(path: String) {
+        val open = byId["file.open"] ?: run { status = "Open is not available"; return }
+        execute(open, JsonObject(mapOf("path" to JsonPrimitive(path))), show = false)?.let { status = it }
+    }
+
+    // The starter templates under the start screen's Templates heading: a new presentation from the one picked.
+    val gallery: @Composable () -> Unit = {
+        StarterTemplates(templates) { name ->
+            scope.launch {
+                val new = byId["file.new"] ?: run { status = "New is not available"; return@launch }
+                start = false
+                execute(new, JsonObject(mapOf("template" to JsonPrimitive(name))), show = false)?.let { status = it }
+            }
+        }
+    }
+
+    if (start) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        StartScreen(
+            appName = APP_NAME,
+            recents = remember(recentsRevision) { AppSettings.value.recents }, exists = files::available, now = nowMillis(),
+            // Loki Decks doesn't keep recovery copies yet, so there is no unsaved work to offer back.
+            recoveryCopies = emptyList(), onRestore = {}, onDiscard = {},
+            // A blank presentation is already open under the start screen.
+            onNew = { start = false },
+            onOpen = {
+                scope.launch {
+                    // Cancelling the picker leaves the start screen where it is.
+                    val path = withContext(Dispatchers.Default) { pickFile(false) } ?: return@launch
+                    start = false
+                    openPath(path)
+                }
+            },
+            onOpenRecent = { r ->
+                scope.launch {
+                    val path = withContext(Dispatchers.Default) { files.reopen(r) }
+                    if (path == null) {
+                        // Out of reach for now is not gone: it stays listed.
+                        if (withContext(Dispatchers.Default) { files.available(r) }) {
+                            notice = "That file couldn't be read. It may be out of reach just now. If it has been moved or deleted, use Remove."
+                        } else {
+                            AppSettings.update { it.withoutRecent(r) }
+                            recentsRevision++
+                        }
+                        return@launch
+                    }
+                    start = false
+                    openPath(path)
+                }
+            },
+            onForget = { r -> AppSettings.update { it.withoutRecent(r) }; recentsRevision++ },
+            newLabel = "New presentation",
+            templates = gallery.takeIf { templates.isNotEmpty() },
+        )
+    } else BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val sizeClass = if (maxWidth < 600.dp) SizeClass.Compact else if (maxWidth < 900.dp) SizeClass.Medium else SizeClass.Expanded
         Column(Modifier.fillMaxSize()) {
             CommandBar(
@@ -322,6 +421,14 @@ fun App(
                 color = if (status.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
+    }
+}
+
+/** The engine's starter templates, one button each: a new presentation built from the one picked. */
+@Composable
+private fun StarterTemplates(names: List<String>, onPick: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (name in names) OutlinedButton(onClick = { onPick(name) }, modifier = Modifier.fillMaxWidth()) { Text(name) }
     }
 }
 

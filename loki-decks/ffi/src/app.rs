@@ -6,6 +6,7 @@ use deckcraft_mcp::{Backend, Headless};
 use serde_json::{Value, json};
 
 use crate::Rendered;
+use crate::forms;
 use crate::publish::{self, Held};
 
 pub(crate) struct Inner {
@@ -23,7 +24,8 @@ pub(crate) fn new() -> Inner {
 
 /// Every control-protocol method the headless backend answers (`engine.execute`, `engine.commands`,
 /// `document.inspect`, `ui.pointer`, `ui.key`, `ui.text`, `ui.tool.select`, …), and what the kit's saving asks:
-/// `loki.holdUnsaved` and `loki.confirmSaved` (see [`publish`]).
+/// `loki.holdUnsaved` and `loki.confirmSaved` (see [`publish`]); and `loki.formValues`, what a command's form starts
+/// with (see [`forms`]).
 ///
 /// `engine.execute` of an engine command runs it as the desktop front end does, so what it asks of the window (a
 /// file picker, a dialog, a pane, a message) is kept for [`ui_requests`] instead of being dropped, as the headless
@@ -32,6 +34,7 @@ pub(crate) fn new() -> Inner {
 pub(crate) fn call(inner: &mut Inner, method: &str, params: Value) -> Result<Value, String> {
     let id = params.get("command").and_then(Value::as_str).map(str::to_string);
     match (method, id) {
+        ("engine.execute", Some(id)) if id == "loki.formValues" => Ok(forms::values(&mut inner.h.session)),
         ("engine.execute", Some(id)) if deckcraft_engine::find_command(&id).is_some() => {
             let p = params.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| json!({}));
             if !p.is_object() {
