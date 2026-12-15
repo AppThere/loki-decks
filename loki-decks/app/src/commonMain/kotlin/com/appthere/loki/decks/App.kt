@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -34,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,10 +44,44 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.appthere.loki.kit.AllCommandsDialog
-import com.appthere.loki.kit.CommandBar
+import com.appthere.loki.kit.Chord
+import com.appthere.loki.kit.CommandIconButton
+import com.appthere.loki.kit.KeptCustomization
+import com.appthere.loki.kit.KeyCustom
+import com.appthere.loki.kit.KeyboardDialog
+import com.appthere.loki.kit.KeytipDropdownMenu
+import com.appthere.loki.kit.KeytipFocus
+import com.appthere.loki.kit.KeytipTarget
+import com.appthere.loki.kit.LocalCommandIcon
+import com.appthere.loki.kit.LocalKeytips
+import com.appthere.loki.kit.Ribbon
+import com.appthere.loki.kit.RibbonDialog
+import com.appthere.loki.kit.RibbonLayout
+import com.appthere.loki.kit.SearchKeytipBadge
+import com.appthere.loki.kit.SizeClass
+import com.appthere.loki.kit.applyKeyOverrides
+import com.appthere.loki.kit.applyKeyText
+import com.appthere.loki.kit.applyRibbonKeyText
+import com.appthere.loki.kit.applyRibbonLayout
+import com.appthere.loki.kit.chordOf
+import com.appthere.loki.kit.isShortcutChord
+import com.appthere.loki.kit.parseKeyCustom
+import com.appthere.loki.kit.parseShortcuts
+import com.appthere.loki.kit.ribbonCommandState
+import com.appthere.loki.kit.tr
 import com.appthere.loki.kit.CommandFormDialog
 import com.appthere.loki.kit.formDefaults
 import com.appthere.loki.kit.CommandInfo
@@ -97,9 +131,6 @@ import kotlinx.serialization.json.put
 // What is a placeholder: the SURFACE (see [surface]) and whatever REPORT.md lists as not translated.
 
 const val APP_NAME = "Loki Decks"
-
-/** How much room the window gives: a phone, a tablet, a desktop. From the window's width, not the device. */
-enum class SizeClass { Compact, Medium, Expanded }
 
 /**
  * The engine's dialogs that have a dialog translated from the desktop front end, by the name the engine asks for.
@@ -176,6 +207,21 @@ fun App(
     var openPanel by remember { mutableStateOf<Panel?>(null) }
     var tool by remember { mutableStateOf(TOOLS.firstOrNull()?.id.orEmpty()) }
     val byId = remember(catalog) { catalog.associateBy { it.id } }
+    // The person's ribbon, Quick Access Toolbar and keys, which the kit keeps (the engine has no commands for them), and
+    // the engine's shortcuts they change. Read once the engine's commands are.
+    var kept by remember { mutableStateOf<KeptCustomization?>(null) }
+    var layout by remember { mutableStateOf<RibbonLayout?>(null) }
+    var keyCustom by remember { mutableStateOf(KeyCustom(emptyList())) }
+    var shortcuts by remember { mutableStateOf<Map<Chord, String>>(emptyMap()) }
+    var ribbonDialog by remember { mutableStateOf<RibbonLayout?>(null) }
+    var keyboardDialog by remember { mutableStateOf<KeyCustom?>(null) }
+    var ribbonCollapsed by remember { mutableStateOf(false) }
+    // What menus, tooltips and the ribbon show: the person's keys and layout over the engine's.
+    val keyedCatalog = remember(catalog, keyCustom) { applyKeyText(catalog, keyCustom) }
+    val keyedById = remember(keyedCatalog) { keyedCatalog.associateBy { it.id } }
+    val keyedRibbon = remember(ribbon, keyCustom) { applyRibbonKeyText(ribbon, keyCustom) }
+    val shownRibbon = remember(keyedRibbon, layout, keyedById) { layout?.let { applyRibbonLayout(keyedRibbon, it, keyedById) } ?: keyedRibbon }
+    val keyMap = remember(shortcuts, keyCustom) { applyKeyOverrides(shortcuts, keyCustom) }
 
     suspend fun <T> onEngine(block: EngineClient.() -> T): Result<T> =
         runCatching { lock.withLock { withContext(Dispatchers.Default) { engine.block() } } }
@@ -277,10 +323,30 @@ fun App(
         scope.launch { execute(c, JsonObject(emptyMap()), show = true)?.let { status = it } }
     }
 
+    // A change in the Customize Ribbon or Customize Keyboard dialog: shown at once and kept in the settings.
+    fun keepCustomization(k: KeptCustomization) {
+        layout = k.layout
+        keyCustom = k.keys
+        AppSettings.update { it.copy(ribbon = k.ribbonToSave(), keys = k.keysToSave()) }
+    }
+    fun ribbonCall(p: JsonObject): Result<JsonElement> {
+        val k = kept ?: return Result.failure(IllegalStateException(tr("The ribbon isn't ready yet")))
+        return runCatching { k.customizeRibbon(p) }.also { keepCustomization(k) }
+    }
+    fun keyboardCall(p: JsonObject): Result<KeyCustom> {
+        val k = kept ?: return Result.failure(IllegalStateException(tr("The keys aren't ready yet")))
+        return runCatching { parseKeyCustom(k.customizeKeyboard(p)) }.also { keepCustomization(k) }
+    }
+    val customizeRibbon: () -> Unit = { kept?.let { ribbonDialog = it.layout } }
+    val customizeKeyboard: () -> Unit = { kept?.let { keyboardDialog = it.keys } }
+
     LaunchedEffect(engine) {
         val commands = onEngine { commands() }.getOrElse { status = "engine.commands failed: ${it.message}"; null }
         catalog = parseCommands(commands, PROFILE)
         ribbon = parseRibbon(commands, PROFILE)
+        shortcuts = commands?.let { parseShortcuts(it) }.orEmpty()
+        val settings = AppSettings.value
+        kept = keptCustomization(ribbon, catalog, settings.ribbon, settings.keys).also { k -> layout = k.layout; keyCustom = k.keys }
         val starters = onEngine { execute("file.templates") }.getOrNull()
         templates = ((starters as? JsonObject)?.get("templates") as? JsonArray).orEmpty()
             .mapNotNull { (((it as? JsonObject)?.get("name")) as? JsonPrimitive)?.contentOrNull }
@@ -309,8 +375,8 @@ fun App(
 
     if (menuBridge != null) {
         SideEffect {
-            menuBridge.catalog = byId
-            menuBridge.ribbon = ribbon
+            menuBridge.catalog = keyedById
+            menuBridge.ribbon = keyedRibbon
             menuBridge.disabled = disabled
             menuBridge.on = on
             menuBridge.runner = { id -> if (id == com.appthere.loki.kit.MENU_COMMANDS) showCommands = true else run(id) }
@@ -318,7 +384,7 @@ fun App(
     }
 
     if (showCommands) {
-        AllCommandsDialog(catalog, PROFILE, null, disabled, on, icon = { CommandIcon(it) }, onRun = ::run, onOptions = { id -> form = byId[id] }, onDismiss = { showCommands = false })
+        AllCommandsDialog(keyedCatalog, PROFILE, null, disabled, on, icon = { CommandIcon(it) }, onRun = ::run, onOptions = { id -> form = byId[id] }, onDismiss = { showCommands = false })
     }
     // The form opens once the values it starts with have been read (a moment, or none for most commands).
     val started = formStart
@@ -329,6 +395,8 @@ fun App(
         )
     }
     saveFailure?.let { why -> SaveFailureDialog(why, onDismiss = { saveFailure = null }) }
+    ribbonDialog?.let { l -> RibbonDialog(l, byId, { p -> ribbonCall(p) }, launch = { b -> scope.launch { b() } }) { ribbonDialog = null } }
+    keyboardDialog?.let { k -> KeyboardDialog(k, byId, { p -> keyboardCall(p) }, launch = { b -> scope.launch { b() } }) { keyboardDialog = null } }
     notice?.let { text ->
         AlertDialog(onDismissRequest = { notice = null }, confirmButton = { TextButton(onClick = { notice = null }) { Text("OK") } }, text = { Text(text) })
     }
@@ -351,6 +419,31 @@ fun App(
                 start = false
                 execute(new, JsonObject(mapOf("template" to JsonPrimitive(name))), show = false)?.let { status = it }
             }
+        }
+    }
+
+    // Alt (or F10) shows the tabs' letters; then letters open a tab and press its controls.
+    val keytips = remember { keytipState() }
+    SideEffect {
+        keytips.onCommand = { id -> run(id) }
+        keytips.onSearch = { showCommands = true }
+    }
+    val keytipFocus = remember { FocusRequester() }
+    KeytipFocus(keytips, keytipFocus) {}
+    // The Quick Access Toolbar: the menu, the person's commands numbered from 1 for their keytips, and search.
+    val quickAccess: @Composable () -> Unit = {
+        AppMenu(
+            themeChoice, setTheme,
+            onDialog = { d -> val c = d.command?.let { byId[it] }; if (c != null) form = c else dialog = d },
+            onCustomizeRibbon = customizeRibbon.takeIf { kept != null },
+            onCustomizeKeyboard = customizeKeyboard.takeIf { kept != null },
+        )
+        (layout?.qat ?: DEFAULT_QAT).mapNotNull { keyedById[it] }.forEachIndexed { i, c ->
+            CommandIconButton(c.id, c.label, c.shortcut, disabled[c.id], c.id in on, c.id in toggles, keytip = if (i < 9) "${i + 1}" else null) { run(c.id) }
+        }
+        Box {
+            IconButton(onClick = { showCommands = true }, modifier = Modifier.size(36.dp)) { Icon(Lucide.Search, contentDescription = "Search all commands", modifier = Modifier.size(18.dp)) }
+            SearchKeytipBadge()
         }
     }
 
@@ -393,24 +486,25 @@ fun App(
         )
     } else BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val sizeClass = if (maxWidth < 600.dp) SizeClass.Compact else if (maxWidth < 900.dp) SizeClass.Medium else SizeClass.Expanded
-        Column(Modifier.fillMaxSize()) {
-            CommandBar(
-                ribbon, disabled, on, toggles,
-                hasIcon = { commandIcon(it) != null },
-                icon = { CommandIcon(it) },
-                leading = {
-                    AppMenu(themeChoice, setTheme, onDialog = { d -> val c = d.command?.let { byId[it] }; if (c != null) form = c else dialog = d })
-                    // Undo and Redo at every width, as in Loki Text.
-                    for (id in listOf(UNDO_COMMAND, REDO_COMMAND)) byId[id]?.let { c ->
-                        IconButton(onClick = { run(id) }, enabled = id !in disabled, modifier = Modifier.size(36.dp)) {
-                            commandIcon(id)?.let { Icon(it, contentDescription = c.label, modifier = Modifier.size(18.dp)) }
-                        }
-                    }
-                    IconButton(onClick = { showCommands = true }, modifier = Modifier.size(36.dp)) { Icon(Lucide.Search, contentDescription = "Search all commands", modifier = Modifier.size(18.dp)) }
-                },
-                // A wide window shows the whole tab, as Loki Text's ribbon does.
-                expanded = sizeClass == SizeClass.Expanded,
-                onRun = ::run,
+        CompositionLocalProvider(LocalKeytips provides keytips, LocalCommandIcon provides drawCommandIcon) {
+        Column(Modifier.fillMaxSize().focusRequester(keytipFocus).focusable().onPreviewKeyEvent { e -> keytips.onKey(e) }.onKeyEvent { e ->
+            // Ctrl+F1 collapses the ribbon to its tabs and brings it back, as in Loki Text.
+            if (e.type == KeyEventType.KeyDown && e.key == Key.F1 && e.isCtrlPressed) { ribbonCollapsed = !ribbonCollapsed; return@onKeyEvent true }
+            // A shortcut, with the person's keys. The same press may also reach the menu bar's key equivalent:
+            // whichever comes second is dropped.
+            val id = chordOf(e)?.takeIf(::isShortcutChord)?.let { keyMap[it] } ?: return@onKeyEvent false
+            if (menuBridge?.allow(id, fromMenu = false) != false) run(id)
+            true
+        }) {
+            // A wide window shows the whole tab, with the Quick Access Toolbar in a row of its own above it (or in the
+            // tab bar while the ribbon is collapsed); a narrower one puts it at the start of the ribbon's row.
+            if (sizeClass == SizeClass.Expanded && !ribbonCollapsed) Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) { quickAccess() }
+            Ribbon(
+                shownRibbon, ribbonCommandState(disabled, on, toggles), ::run, DecksRibbonParts,
+                sizeClass = sizeClass,
+                leading = quickAccess,
+                collapsed = ribbonCollapsed,
+                onCollapse = { ribbonCollapsed = it },
             )
             // A smaller window moves a feature, it never removes one: tools and panels go above the surface.
             if (sizeClass == SizeClass.Compact) {
@@ -434,6 +528,7 @@ fun App(
                 color = if (status.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
+        }
     }
 }
 
@@ -453,18 +548,38 @@ fun SurfacePlaceholder(modifier: Modifier) {
     }
 }
 
-/** The app's own menu: the theme, and the dialogs translated from the desktop front end. */
+/**
+ * The app's own menu: the theme, customizing the ribbon and the keys, and the dialogs translated from the desktop
+ * front end. Its keytip is M, beside the tabs' letters.
+ */
 @Composable
-private fun AppMenu(themeChoice: String, setTheme: (String) -> Unit, onDialog: (TranslatedDialog) -> Unit) {
+private fun AppMenu(
+    themeChoice: String,
+    setTheme: (String) -> Unit,
+    onDialog: (TranslatedDialog) -> Unit,
+    onCustomizeRibbon: (() -> Unit)?,
+    onCustomizeKeyboard: (() -> Unit)?,
+) {
     var open by remember { mutableStateOf(false) }
-    IconButton(onClick = { open = true }, modifier = Modifier.size(36.dp)) {
-        Icon(Lucide.Menu, contentDescription = "Menu", modifier = Modifier.size(18.dp))
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+    @Composable
+    fun Item(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+        val choose = { open = false; onClick() }
+        KeytipTarget(label, choose, enabled = enabled, badge = Alignment.CenterEnd) { DropdownMenuItem(text = { Text(label) }, onClick = choose, enabled = enabled) }
+    }
+    KeytipTarget("Menu", { open = true }, fixed = "M", opensMenu = true) {
+        IconButton(onClick = { open = true }, modifier = Modifier.size(36.dp)) {
+            Icon(Lucide.Menu, contentDescription = "Menu", modifier = Modifier.size(18.dp))
+        }
+        KeytipDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (choice in listOf("system", "light", "dark")) {
-                DropdownMenuItem(text = { Text((if (choice == themeChoice) "✓ " else "") + "Theme: " + choice.replaceFirstChar { it.uppercase() }) }, onClick = { open = false; setTheme(choice) })
+                Item((if (choice == themeChoice) "✓ " else "") + "Theme: " + choice.replaceFirstChar { it.uppercase() }) { setTheme(choice) }
             }
+            HorizontalDivider()
+            // Not ready until the engine's commands are read.
+            Item(tr("Customize Ribbon…"), enabled = onCustomizeRibbon != null) { onCustomizeRibbon?.invoke() }
+            Item(tr("Customize Keyboard…"), enabled = onCustomizeKeyboard != null) { onCustomizeKeyboard?.invoke() }
             if (TRANSLATED_DIALOGS.any { !it.hidden }) HorizontalDivider()
-            for (d in TRANSLATED_DIALOGS.filter { !it.hidden }) DropdownMenuItem(text = { Text(d.title + "…") }, onClick = { open = false; onDialog(d) })
+            for (d in TRANSLATED_DIALOGS.filter { !it.hidden }) Item(d.title + "…") { onDialog(d) }
         }
     }
 }
