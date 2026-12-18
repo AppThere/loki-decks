@@ -50,8 +50,13 @@ Built against the ArtCraft release DeckCraft v0.18.1. Verified on Linux x86_64, 
 
 - `cargo test -p loki-ffi --release`: 6 tests, including that a new slide is a new page that renders (`a_new_slide_is_a_new_page`).
 - `gradle :app:jvmTest`: the coverage test passes against the engine's own list of 331 commands.
-- Off-screen renders at 390, 800 and 1280 dp with the real engine library: the command bar from
+- Off-screen renders at 390, 800 and 1280 dp with the real engine library: the ribbon from
   `engine.commands` and the surface.
+
+The ribbon is Loki Kit's, as in Loki Text: keytips after Alt or F10 (`TAB_KEYTIPS` in `Ribbon.kt`), a Quick Access
+Toolbar, Ctrl+F1 to collapse it, and Customize Ribbon and Customize Keyboard in the app menu. The engine has no
+commands for the person's ribbon and keys, so the kit keeps them (`KeptCustomization`) in `settings.json`, and the
+engine's shortcuts run from the window with the person's keys.
 
 The surface: `slides`: every slide, rendered by `deckcraft_render::render_slide` in the editor's view (placeholder prompts and outlines), in a scrolling column fitted to the width.
 
@@ -64,10 +69,10 @@ Not done (the work that is left, in the playbook's order):
   painter), and `loki.uiRequests` passes on what a command asks: a file to save to, a dialog, a
   message. A pane, the slide show and media playback have nothing to open here yet, so the app
   says so. The desktop's View options (ruler, gridlines, guides, notes, zoom) are desktop commands,
-  not engine commands, so they are not on the command bar.
+  not engine commands, so they are not on the ribbon.
 - **Dialogs**: the translated dialogs have the desktop's layout but guessed parameter names (see
   `REPORT.md`); the kit's generated form (`CommandFormDialog`) is right by construction and is
-  what the command bar opens. The forms for the text's font, size and line spacing, the selected
+  what the ribbon opens. The forms for the text's font, size and line spacing, the selected
   object's name, alt text and size, and the slide's name start with what the presentation has now
   (`FORM_DEFAULTS`, read through `loki.formValues`); Font, Paragraph, Columns, Tabs and Size and
   Position already did, from the engine's own request. Rotation doesn't yet: its form sends the
